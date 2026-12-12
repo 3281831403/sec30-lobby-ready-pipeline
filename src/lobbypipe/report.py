@@ -20,9 +20,17 @@ from __future__ import annotations
 
 import hashlib
 
-FIELDS = ('published', 'kept', 'dropped', 'dropped_by_reason', 'lookups', 'answered', 'refused', 'matched', 'match_share', 'intake_cost', 'index_cost', 'lookup_cost', 'reads', 'warm', 'cold', 'cells', 'digest', 'bytes')
+FIELDS = ('published', 'kept', 'dropped', 'dropped_by_reason', 'lookups',
+          'answered', 'refused', 'matched', 'match_share', 'intake_cost',
+          'index_cost', 'lookup_cost', 'reads', 'warm', 'cold', 'cells',
+          'digest', 'bytes')
 
-COUNTER_MAP = {'published': 'rows_seen', 'kept': 'accepted', 'dropped': 'rejected', 'lookups': 'requests_seen', 'answered': 'answered', 'refused': 'refused', 'intake_cost': 'ingest_ops', 'index_cost': 'index_ops', 'lookup_cost': 'query_ops', 'reads': 'index_reads', 'warm': 'cache_hits', 'cold': 'cache_misses'}
+COUNTER_MAP = {'published': 'rows_seen', 'kept': 'accepted',
+               'dropped': 'rejected', 'lookups': 'requests_seen',
+               'answered': 'answered', 'refused': 'refused',
+               'intake_cost': 'ingest_ops', 'index_cost': 'index_ops',
+               'lookup_cost': 'query_ops', 'reads': 'index_reads',
+               'warm': 'cache_hits', 'cold': 'cache_misses'}
 
 SEEN = FIELDS[0]
 KEPT = FIELDS[1]
@@ -48,15 +56,38 @@ def _ratio(numerator, denominator):
     return float(numerator) / float(denominator) if denominator else 0.0
 
 
+def digest_of(answers):
+    """Deterministic digest over the answers in identifier order."""
+    lines = ["%s|%d|%s" % (
+        answer["rid"], int(answer["total"]), ",".join(answer["head"]))
+        for answer in sorted(answers, key=lambda item: item["rid"])]
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+
+
 def build(answers, truth=None, metrics=None):
     """Build the operational summary for ``answers``."""
     metrics = metrics or {}
-    return {
-        ANSWERED: len(answers),
-        WARM: int(metrics.get("cache_hits", 0)),
-        COLD: int(metrics.get("cache_misses", 0)),
-        DIGEST: "",
-        BYTES: 0,
-    }
+    truth = truth or {}
+    matched = 0
+    for answer in answers:
+        wanted = truth.get(answer["rid"])
+        if wanted is None:
+            continue
+        if (int(answer["total"]) == int(wanted[0])
+                and list(answer["head"]) == list(wanted[1])):
+            matched += 1
 
+    def value(field):
+        counter = COUNTER_MAP.get(field)
+        if counter is None:
+            return 0
+        return int(metrics.get(counter, 0))
 
+    summary = {field: value(field) for field in FIELDS}
+    summary[REASONS] = dict(sorted(metrics.get("reason_counts", {}).items()))
+    summary[KEYS_FIELD] = int(metrics.get("keys", 0))
+    summary[MATCHED] = matched
+    summary[SHARE] = _ratio(matched, len(answers))
+    summary[DIGEST] = digest_of(answers)
+    summary[BYTES] = int(metrics.get("bytes", 0))
+    return summary
